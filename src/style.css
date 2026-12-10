@@ -101,27 +101,47 @@ body {
 /* ---- stats overlay (hidden until opened) ---- */
 .stats-btn {
   position: fixed;
-  top: 14px;
-  right: 14px;
-  background: none;
-  border: 0;
-  color: var(--dim);
-  font: inherit;
-  font-size: 0.75rem;
-  opacity: 0.45;
+  top: 16px;
+  right: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(11, 11, 13, 0.72);
+  border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
+  border-radius: 999px;
+  color: var(--fg);
+  font: 0.8rem/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   cursor: pointer;
-  padding: 6px 8px;
+  padding: 8px 14px;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.stats-btn::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 8px var(--accent);
 }
 
 .stats-btn:hover,
 .stats-btn:focus-visible,
 .stats-btn[aria-pressed="true"] {
-  opacity: 1;
+  background: color-mix(in srgb, var(--accent) 14%, rgba(11, 11, 13, 0.8));
+  border-color: var(--accent);
+}
+
+.stats-btn kbd {
+  font: inherit;
+  color: var(--dim);
 }
 
 .stats {
   position: fixed;
-  top: 44px;
+  top: 58px;
   right: 14px;
   padding: 12px 14px;
   border-radius: 10px;

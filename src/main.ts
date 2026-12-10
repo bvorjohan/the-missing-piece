@@ -241,6 +241,7 @@ const statsPanel = document.getElementById("stats") as HTMLElement;
 const stressBtn = document.getElementById("stress") as HTMLButtonElement;
 const el = (id: string) => document.getElementById(id) as HTMLElement;
 const fpsEl = el("fps");
+const btnFpsEl = el("btnFps");
 const msEl = el("ms");
 const callsEl = el("calls");
 const instEl = el("inst");
@@ -430,11 +431,13 @@ function frame(now: number) {
   renderer.info.reset();
   composer.render();
 
-  if (statsOpen) {
-    statsTimer += dt;
-    if (statsTimer > 0.25) {
-      statsTimer = 0;
-      fpsEl.textContent = String(Math.round(1000 / frameMs));
+  statsTimer += dt;
+  if (statsTimer > 0.25) {
+    statsTimer = 0;
+    const fps = String(Math.round(1000 / frameMs));
+    btnFpsEl.textContent = `${fps} fps`;
+    if (statsOpen) {
+      fpsEl.textContent = fps;
       msEl.textContent = frameMs.toFixed(1);
       callsEl.textContent = String(renderer.info.render.calls);
       instEl.textContent = fmt.format(instanceCount + 1);

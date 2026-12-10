@@ -15,7 +15,7 @@
   </head>
   <body>
     <canvas id="stage" aria-label="A 3D lattice of cubes with one gap. Drag the orange cube into the gap."></canvas>
-    <button id="statsBtn" class="stats-btn" aria-pressed="false" aria-controls="stats" title="Performance stats (P)">stats</button>
+    <button id="statsBtn" class="stats-btn" aria-pressed="false" aria-controls="stats" title="Performance stats (P)"><span id="btnFps">-- fps</span> <kbd>&middot; stats</kbd></button>
     <aside id="stats" class="stats" hidden>
       <div><b id="fps">--</b> fps &middot; <b id="ms">--</b> ms/frame</div>
       <div><b id="calls">--</b> draw calls (incl. post-processing)</div>
