@@ -157,12 +157,12 @@ const sub = document.getElementById("sub") as HTMLElement;
 const cta = document.getElementById("cta") as HTMLAnchorElement;
 
 lead.textContent = `There's a gap on ${CONFIG.teamName}.`;
-sub.textContent = "Drag the orange piece into it.";
+sub.textContent = "Drag the orange piece into it, or press Space.";
 
 function showSolvedCopy() {
   copy.classList.add("swap");
   window.setTimeout(() => {
-    lead.textContent = `Fits. ${CONFIG.name} :D`;
+    lead.textContent = `Fits. I'm ${CONFIG.name}.`;
     sub.textContent = CONFIG.tagline;
     copy.classList.remove("swap");
     if (CONFIG.cta.href) {
@@ -170,6 +170,7 @@ function showSolvedCopy() {
       cta.textContent = `${CONFIG.cta.label} \u2192`;
       cta.hidden = false;
       requestAnimationFrame(() => cta.classList.add("show"));
+      cta.focus({ preventScroll: true });
     }
   }, 600);
 }
@@ -215,7 +216,9 @@ canvas.addEventListener("pointermove", (e) => {
 function release() {
   if (phase !== "dragging") return;
   canvas.style.cursor = "default";
-  if (piece.position.distanceTo(gapWorld) < SNAP_DISTANCE) {
+  // the piece trails the pointer, so also count where the pointer wants it
+  const d = Math.min(piece.position.distanceTo(gapWorld), dragTarget.distanceTo(gapWorld));
+  if (d < SNAP_DISTANCE) {
     startSnap();
   } else {
     phase = "idle";
@@ -250,7 +253,7 @@ function finishSnap() {
   phase = "solved";
   solvedAt = time;
   solvedYaw = group.rotation.y;
-  flash = 1;
+  flash = reduceMotion ? 0 : 1;
   shake = reduceMotion ? 0 : 1;
   showSolvedCopy();
 }
@@ -333,7 +336,7 @@ function frame(now: number) {
 
   // light + ghost + piece glow
   flash = Math.max(0, flash - dt * 0.9);
-  gapLight.intensity = pull * 14 + flash * 60;
+  gapLight.intensity = pull * 14 + flash * 30;
   (ghost.material as THREE.LineBasicMaterial).opacity = 0.28 + 0.18 * Math.sin(time * 3) + pull * 0.4;
   pieceMat.emissiveIntensity = solved ? 0.35 + flash * 1.2 : 0.55 + pull * 0.5;
 
