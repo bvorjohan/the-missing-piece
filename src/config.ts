@@ -2,8 +2,7 @@
 export const CONFIG = {
   name: "Brad Vorjohan",
   /** Shown after the piece fits. */
-  tagline:
-    "Front-end engineer. Six years shipping fast, demanding UIs at Amazon. Rendering is the part I want to do all day.",
+  tagline: "Front-end engineer. Six years building web products at Amazon.",
   /** "There's a gap on <teamName>." */
   teamName: "your creative tools team",
   /** Leave href empty to hide the link. */

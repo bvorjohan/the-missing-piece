@@ -97,3 +97,63 @@ body {
     transition: none;
   }
 }
+
+/* ---- stats overlay (hidden until opened) ---- */
+.stats-btn {
+  position: fixed;
+  top: 14px;
+  right: 14px;
+  background: none;
+  border: 0;
+  color: var(--dim);
+  font: inherit;
+  font-size: 0.75rem;
+  opacity: 0.45;
+  cursor: pointer;
+  padding: 6px 8px;
+}
+
+.stats-btn:hover,
+.stats-btn:focus-visible,
+.stats-btn[aria-pressed="true"] {
+  opacity: 1;
+}
+
+.stats {
+  position: fixed;
+  top: 44px;
+  right: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(11, 11, 13, 0.78);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  font: 0.75rem/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--dim);
+  max-width: calc(100vw - 28px);
+}
+
+.stats[hidden] {
+  display: none;
+}
+
+.stats b {
+  color: var(--fg);
+  font-weight: 500;
+}
+
+.stats button {
+  margin-top: 8px;
+  width: 100%;
+  background: none;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.stats button:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}

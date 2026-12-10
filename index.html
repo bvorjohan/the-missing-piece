@@ -8,10 +8,21 @@
     <meta name="description" content="A small Three.js toy. There is a gap on the team. Drag the piece in." />
     <meta property="og:title" content="The Missing Piece" />
     <meta property="og:description" content="There is a gap on the team. Drag the piece in." />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="https://brad-the-missing-piece.netlify.app/og.png" />
+    <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='6' y='6' width='20' height='20' rx='4' fill='%23f88b07'/%3E%3C/svg%3E" />
   </head>
   <body>
     <canvas id="stage" aria-label="A 3D lattice of cubes with one gap. Drag the orange cube into the gap."></canvas>
+    <button id="statsBtn" class="stats-btn" aria-pressed="false" aria-controls="stats" title="Performance stats (P)">stats</button>
+    <aside id="stats" class="stats" hidden>
+      <div><b id="fps">--</b> fps &middot; <b id="ms">--</b> ms/frame</div>
+      <div><b id="calls">--</b> draw calls (incl. post-processing)</div>
+      <div><b id="inst">--</b> instances in one InstancedMesh</div>
+      <div>colour wave: GPU shader</div>
+      <button id="stress" type="button"></button>
+    </aside>
     <main class="copy" aria-live="polite">
       <p class="lead" id="lead"></p>
       <p class="sub" id="sub"></p>

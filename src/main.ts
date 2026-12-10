@@ -8,13 +8,12 @@ import { CONFIG } from "./config";
 import "./style.css";
 
 // ---------- constants ----------
-const HALF = 2; // lattice spans -2..2 on each axis (5x5x5)
 const CUBE = 0.78; // cube edge, spacing is 1
-const GAP_CELL = new THREE.Vector3(1, -1, 2); // the missing cell, on the front face
 const ORANGE = new THREE.Color("#f88b07");
 const WARM = new THREE.Color(0.62, 0.52, 0.42);
-const WAVE_SPEED = 5; // cells per second
+const WAVE_SPEED = 5; // cells per second at the default size
 const SNAP_DISTANCE = 1.5; // release closer than this and it fits
+const SIZES = [2, 5, 9]; // lattice half-extents: 5^3, 11^3, 19^3
 const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 // ---------- renderer ----------
@@ -22,13 +21,13 @@ const canvas = document.getElementById("stage") as HTMLCanvasElement;
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.0;
+renderer.info.autoReset = false; // the composer renders several passes per frame; reset by hand to count them all
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color("#0b0b0d");
 scene.fog = new THREE.Fog("#0b0b0d", 14, 30);
 
-const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
+const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 200);
 
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
@@ -46,48 +45,109 @@ rim.position.set(-6, -2, -5);
 scene.add(rim);
 const gapLight = new THREE.PointLight(ORANGE, 0, 0, 2);
 
-// ---------- lattice ----------
+// ---------- lattice (colour is computed on the GPU) ----------
 const group = new THREE.Group();
 scene.add(group);
 group.add(gapLight);
-gapLight.position.copy(GAP_CELL).add(new THREE.Vector3(0, 0, 1.2));
 
-const cubeGeo = new RoundedBoxGeometry(CUBE, CUBE, CUBE, 3, 0.08);
-const cells: THREE.Vector3[] = [];
-for (let x = -HALF; x <= HALF; x++)
-  for (let y = -HALF; y <= HALF; y++)
-    for (let z = -HALF; z <= HALF; z++) {
-      const corner = Math.abs(x) === HALF && Math.abs(y) === HALF && Math.abs(z) === HALF;
-      if (corner) continue; // soften the silhouette
-      if (x === GAP_CELL.x && y === GAP_CELL.y && z === GAP_CELL.z) continue;
-      cells.push(new THREE.Vector3(x, y, z));
-    }
+// Shared uniforms: the frame loop only touches these. No per-instance colour writes.
+const uniforms = {
+  uPull: { value: 0 }, // 0..1, how close the piece is to the gap
+  uSolved: { value: 0 },
+  uWave: { value: 0 }, // wave radius in cells
+  uSpan: { value: 13 }, // radius at which the wave has faded out
+  uOrange: { value: ORANGE },
+  uWarm: { value: WARM },
+};
 
 const latticeMat = new THREE.MeshStandardMaterial({ color: "#ffffff", roughness: 0.42, metalness: 0.12 });
-const lattice = new THREE.InstancedMesh(cubeGeo, latticeMat, cells.length);
-const baseColors: THREE.Color[] = [];
-const gapDist: number[] = [];
-const m = new THREE.Matrix4();
-let seed = 7;
-const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-cells.forEach((c, i) => {
-  m.makeTranslation(c.x, c.y, c.z);
-  lattice.setMatrixAt(i, m);
-  baseColors.push(new THREE.Color().setHSL(0.62, 0.1, 0.15 + rand() * 0.07));
-  gapDist.push(c.distanceTo(GAP_CELL));
-  lattice.setColorAt(i, baseColors[i]);
-});
-group.add(lattice);
+latticeMat.onBeforeCompile = (shader) => {
+  Object.assign(shader.uniforms, uniforms);
+  shader.vertexShader = shader.vertexShader
+    .replace("#include <common>", "#include <common>\nattribute float aGapDist;\nvarying float vGapDist;")
+    .replace("#include <begin_vertex>", "#include <begin_vertex>\nvGapDist = aGapDist;");
+  shader.fragmentShader = shader.fragmentShader
+    .replace(
+      "#include <common>",
+      `#include <common>
+      varying float vGapDist;
+      uniform float uPull, uSolved, uWave, uSpan;
+      uniform vec3 uOrange, uWarm;`,
+    )
+    .replace(
+      "#include <color_fragment>",
+      `#include <color_fragment>
+      // lean toward orange as the piece approaches the gap
+      float nearGap = uPull * exp(-vGapDist * 0.5);
+      diffuseColor.rgb = mix(diffuseColor.rgb, uOrange, nearGap * 0.5);
+      if (uSolved > 0.5) {
+        // cubes the wave has passed settle to a warm tone; the front glows
+        float lit = 1.0 - smoothstep(uWave - 0.9, uWave, vGapDist);
+        diffuseColor.rgb = mix(diffuseColor.rgb, uWarm, lit * 0.8);
+        float d = vGapDist - uWave;
+        float glow = exp(-(d * d) / 0.45) * max(0.0, 1.0 - uWave / uSpan);
+        diffuseColor.rgb += uOrange * glow * 2.4;
+      }`,
+    );
+};
+
+const GAP_CELL = new THREE.Vector3(1, -1, 2); // the missing cell, on the front face
+let half = SIZES[0];
+let lattice: THREE.InstancedMesh | null = null;
+let instanceCount = 0;
 
 // outline hint where the piece belongs
 const ghost = new THREE.LineSegments(
   new THREE.EdgesGeometry(new THREE.BoxGeometry(0.94, 0.94, 0.94)),
   new THREE.LineBasicMaterial({ color: ORANGE, transparent: true, opacity: 0.4 }),
 );
-ghost.position.copy(GAP_CELL);
 group.add(ghost);
 
+function buildLattice(h: number) {
+  if (lattice) {
+    group.remove(lattice);
+    lattice.geometry.dispose();
+    lattice.dispose();
+  }
+  half = h;
+  GAP_CELL.set(1, -1, h);
+
+  const positions: THREE.Vector3[] = [];
+  for (let x = -h; x <= h; x++)
+    for (let y = -h; y <= h; y++)
+      for (let z = -h; z <= h; z++) {
+        const corner = Math.abs(x) === h && Math.abs(y) === h && Math.abs(z) === h;
+        if (corner) continue; // soften the silhouette
+        if (x === GAP_CELL.x && y === GAP_CELL.y && z === GAP_CELL.z) continue;
+        positions.push(new THREE.Vector3(x, y, z));
+      }
+
+  const geo = new RoundedBoxGeometry(CUBE, CUBE, CUBE, 3, 0.08);
+  const gapDist = new Float32Array(positions.length);
+  const mesh = new THREE.InstancedMesh(geo, latticeMat, positions.length);
+  const m = new THREE.Matrix4();
+  const color = new THREE.Color();
+  let seed = 7;
+  const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  positions.forEach((p, i) => {
+    m.makeTranslation(p.x, p.y, p.z);
+    mesh.setMatrixAt(i, m);
+    mesh.setColorAt(i, color.setHSL(0.62, 0.1, 0.15 + rand() * 0.07));
+    gapDist[i] = p.distanceTo(GAP_CELL);
+  });
+  geo.setAttribute("aGapDist", new THREE.InstancedBufferAttribute(gapDist, 1));
+  group.add(mesh);
+  lattice = mesh;
+  instanceCount = positions.length;
+
+  uniforms.uSpan.value = 6.5 * h;
+  ghost.position.copy(GAP_CELL);
+  gapLight.position.copy(GAP_CELL).add(new THREE.Vector3(0, 0, 1.2));
+  if (phase === "solved") piece.position.copy(GAP_CELL);
+}
+
 // ---------- the piece ----------
+const pieceGeo = new RoundedBoxGeometry(CUBE, CUBE, CUBE, 3, 0.08);
 const pieceMat = new THREE.MeshStandardMaterial({
   color: ORANGE,
   emissive: ORANGE,
@@ -95,7 +155,7 @@ const pieceMat = new THREE.MeshStandardMaterial({
   roughness: 0.35,
   metalness: 0.1,
 });
-const piece = new THREE.Mesh(cubeGeo, pieceMat);
+const piece = new THREE.Mesh(pieceGeo, pieceMat);
 const hit = new THREE.Mesh(new THREE.SphereGeometry(0.95, 12, 12), new THREE.MeshBasicMaterial({ visible: false }));
 piece.add(hit);
 scene.add(piece);
@@ -105,11 +165,12 @@ type Phase = "idle" | "dragging" | "snapping" | "solved";
 let phase: Phase = "idle";
 let time = 0;
 let solvedAt = 0;
-let pull = 0; // 0..1, how close the piece is to the gap
+let pull = 0;
 let flash = 0;
 let shake = 0;
 let solvedYaw = 0;
 let swayYaw = 0;
+let hasMoved = false;
 const restPos = new THREE.Vector3();
 const dragTarget = new THREE.Vector3();
 const grabOffset = new THREE.Vector3();
@@ -125,11 +186,8 @@ const gapWorld = new THREE.Vector3();
 const gapQuat = new THREE.Quaternion();
 const spin = new THREE.Quaternion();
 const spinAxis = new THREE.Vector3(0.4, 1, 0.2).normalize();
-const c1 = new THREE.Color();
-const c2 = new THREE.Color();
 
 // ---------- layout ----------
-let camDist = 13;
 function resize() {
   const w = window.innerWidth;
   const h = window.innerHeight;
@@ -137,17 +195,19 @@ function resize() {
   composer.setSize(w, h);
   bloom.setSize(w, h);
   camera.aspect = w / h;
-  // keep the whole lattice in view on narrow screens
-  camDist = 13 / Math.min(1, camera.aspect * 1.15);
+  // keep the whole lattice in view, including on narrow screens
+  const scale = (2 * half + 1) / 5;
+  const camDist = (13 * scale) / Math.min(1, camera.aspect * 1.15);
   camera.position.set(0, 0.4, camDist);
   camera.lookAt(0, 0, 0);
   camera.updateProjectionMatrix();
+  (scene.fog as THREE.Fog).near = camDist + 1 * scale;
+  (scene.fog as THREE.Fog).far = camDist + 17 * scale;
   // park the piece off to the side, inside the view
-  const side = Math.min(4.6, 2.1 + camera.aspect * 2.4);
-  restPos.set(side, -2.4, 1.5);
+  const side = Math.min(4.6, 2.1 + camera.aspect * 2.4) * scale;
+  restPos.set(side, -2.4 * scale, 1.5);
   if (phase === "idle" && !hasMoved) piece.position.copy(restPos);
 }
-let hasMoved = false;
 window.addEventListener("resize", resize);
 
 // ---------- copy ----------
@@ -174,6 +234,37 @@ function showSolvedCopy() {
     }
   }, 600);
 }
+
+// ---------- stats overlay ----------
+const statsBtn = document.getElementById("statsBtn") as HTMLButtonElement;
+const statsPanel = document.getElementById("stats") as HTMLElement;
+const stressBtn = document.getElementById("stress") as HTMLButtonElement;
+const el = (id: string) => document.getElementById(id) as HTMLElement;
+const fpsEl = el("fps");
+const msEl = el("ms");
+const callsEl = el("calls");
+const instEl = el("inst");
+let statsOpen = false;
+let frameMs = 16.7;
+let statsTimer = 0;
+const fmt = new Intl.NumberFormat("en-US");
+
+function toggleStats(force?: boolean) {
+  statsOpen = force ?? !statsOpen;
+  statsPanel.hidden = !statsOpen;
+  statsBtn.setAttribute("aria-pressed", String(statsOpen));
+}
+function updateStressLabel() {
+  const next = SIZES[(SIZES.indexOf(half) + 1) % SIZES.length];
+  const n = (2 * next + 1) ** 3 - 9; // minus 8 corners and the gap
+  stressBtn.textContent = next === SIZES[0] ? "Back to 116 cubes" : `Stress test: ${fmt.format(n)} cubes`;
+}
+statsBtn.addEventListener("click", () => toggleStats());
+stressBtn.addEventListener("click", () => {
+  buildLattice(SIZES[(SIZES.indexOf(half) + 1) % SIZES.length]);
+  resize();
+  updateStressLabel();
+});
 
 // ---------- interaction ----------
 const raycaster = new THREE.Raycaster();
@@ -228,9 +319,13 @@ function release() {
 canvas.addEventListener("pointerup", release);
 canvas.addEventListener("pointercancel", release);
 
-// keyboard: Space or Enter fits the piece
 window.addEventListener("keydown", (e) => {
-  if ((e.key === " " || e.key === "Enter") && (phase === "idle" || phase === "dragging")) {
+  if (e.key === "p" || e.key === "P") {
+    toggleStats();
+    return;
+  }
+  const onControl = (e.target as HTMLElement | null)?.closest("button, a");
+  if ((e.key === " " || e.key === "Enter") && !onControl && (phase === "idle" || phase === "dragging")) {
     e.preventDefault();
     hasMoved = true;
     startSnap();
@@ -260,18 +355,16 @@ function finishSnap() {
 
 // ---------- loop ----------
 const ease = (t: number) => 1 - Math.pow(1 - t, 3);
-const smoothstep = (a: number, b: number, x: number) => {
-  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-};
 
 let last = performance.now();
 function frame(now: number) {
-  const dt = Math.min(0.05, (now - last) / 1000);
+  const rawDt = (now - last) / 1000;
+  const dt = Math.min(0.05, rawDt);
   last = now;
   time += dt;
+  frameMs += (rawDt * 1000 - frameMs) * 0.1;
 
-  // group sway, then full turn once solved
+  // group sway, then a full slow turn once solved
   if (phase === "solved") {
     solvedYaw += dt * (reduceMotion ? 0 : 0.28);
     group.rotation.y = solvedYaw;
@@ -299,7 +392,7 @@ function frame(now: number) {
   } else if (phase === "dragging") {
     // magnet: near the gap, the target is pulled toward it
     const d = dragTarget.distanceTo(gapWorld);
-    if (d < 2.2) dragTarget.lerp(gapWorld, (1 - d / 2.2) * 0.35);
+    if (d < 1.6) dragTarget.lerp(gapWorld, (1 - d / 1.6) * 0.2);
     piece.position.lerp(dragTarget, 1 - Math.exp(-dt * 18));
     piece.quaternion.slerp(gapQuat, 1 - Math.exp(-dt * 6));
   } else if (phase === "snapping") {
@@ -312,27 +405,15 @@ function frame(now: number) {
   }
 
   // how much the lattice leans toward the piece
-  const target = phase === "solved" ? 0 : Math.pow(Math.max(0, 1 - piece.position.distanceTo(gapWorld) / 7), 1.6);
+  const solved = phase === "solved";
+  const reach = 7 * ((2 * half + 1) / 5);
+  const target = solved ? 0 : Math.pow(Math.max(0, 1 - piece.position.distanceTo(gapWorld) / reach), 1.6);
   pull += (target - pull) * (1 - Math.exp(-dt * 6));
 
-  // colours
-  const r = (time - solvedAt) * WAVE_SPEED;
-  const solved = phase === "solved";
-  for (let i = 0; i < cells.length; i++) {
-    const d = gapDist[i];
-    c1.copy(baseColors[i]);
-    const near = pull * Math.exp(-d * 0.5);
-    c1.lerp(ORANGE, near * 0.5);
-    if (solved) {
-      const lit = 1 - smoothstep(r - 0.9, r, d);
-      c1.lerp(WARM, lit * 0.8);
-      const glow = Math.exp(-((d - r) * (d - r)) / 0.45) * Math.max(0, 1 - r / 13);
-      c2.copy(ORANGE).multiplyScalar(glow * 2.4);
-      c1.add(c2);
-    }
-    lattice.setColorAt(i, c1);
-  }
-  if (lattice.instanceColor) lattice.instanceColor.needsUpdate = true;
+  // the whole colour effect is these few uniforms
+  uniforms.uPull.value = pull;
+  uniforms.uSolved.value = solved ? 1 : 0;
+  uniforms.uWave.value = (time - solvedAt) * WAVE_SPEED * Math.max(1, half / 2);
 
   // light + ghost + piece glow
   flash = Math.max(0, flash - dt * 0.9);
@@ -342,13 +423,28 @@ function frame(now: number) {
 
   // small camera kick on fit
   shake = Math.max(0, shake - dt * 3.5);
+  const baseY = 0.4;
   camera.position.x = (Math.random() - 0.5) * 0.12 * shake;
-  camera.position.y = 0.4 + (Math.random() - 0.5) * 0.12 * shake;
+  camera.position.y = baseY + (Math.random() - 0.5) * 0.12 * shake;
 
+  renderer.info.reset();
   composer.render();
+
+  if (statsOpen) {
+    statsTimer += dt;
+    if (statsTimer > 0.25) {
+      statsTimer = 0;
+      fpsEl.textContent = String(Math.round(1000 / frameMs));
+      msEl.textContent = frameMs.toFixed(1);
+      callsEl.textContent = String(renderer.info.render.calls);
+      instEl.textContent = fmt.format(instanceCount + 1);
+    }
+  }
   requestAnimationFrame(frame);
 }
 
+buildLattice(SIZES[0]);
 resize();
 piece.position.copy(restPos);
+updateStressLabel();
 requestAnimationFrame(frame);
