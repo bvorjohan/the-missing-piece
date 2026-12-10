@@ -1,0 +1,351 @@
+import * as THREE from "three";
+import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
+import { CONFIG } from "./config";
+import "./style.css";
+
+// ---------- constants ----------
+const HALF = 2; // lattice spans -2..2 on each axis (5x5x5)
+const CUBE = 0.78; // cube edge, spacing is 1
+const GAP_CELL = new THREE.Vector3(1, -1, 2); // the missing cell, on the front face
+const ORANGE = new THREE.Color("#f88b07");
+const WARM = new THREE.Color(0.62, 0.52, 0.42);
+const WAVE_SPEED = 5; // cells per second
+const SNAP_DISTANCE = 1.5; // release closer than this and it fits
+const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+// ---------- renderer ----------
+const canvas = document.getElementById("stage") as HTMLCanvasElement;
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color("#0b0b0d");
+scene.fog = new THREE.Fog("#0b0b0d", 14, 30);
+
+const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.55, 0.7, 0.92);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+// ---------- lights ----------
+scene.add(new THREE.AmbientLight("#9aa3b5", 0.55));
+const key = new THREE.DirectionalLight("#ffffff", 2.2);
+key.position.set(4, 7, 8);
+scene.add(key);
+const rim = new THREE.DirectionalLight("#6f86ff", 0.9);
+rim.position.set(-6, -2, -5);
+scene.add(rim);
+const gapLight = new THREE.PointLight(ORANGE, 0, 0, 2);
+
+// ---------- lattice ----------
+const group = new THREE.Group();
+scene.add(group);
+group.add(gapLight);
+gapLight.position.copy(GAP_CELL).add(new THREE.Vector3(0, 0, 1.2));
+
+const cubeGeo = new RoundedBoxGeometry(CUBE, CUBE, CUBE, 3, 0.08);
+const cells: THREE.Vector3[] = [];
+for (let x = -HALF; x <= HALF; x++)
+  for (let y = -HALF; y <= HALF; y++)
+    for (let z = -HALF; z <= HALF; z++) {
+      const corner = Math.abs(x) === HALF && Math.abs(y) === HALF && Math.abs(z) === HALF;
+      if (corner) continue; // soften the silhouette
+      if (x === GAP_CELL.x && y === GAP_CELL.y && z === GAP_CELL.z) continue;
+      cells.push(new THREE.Vector3(x, y, z));
+    }
+
+const latticeMat = new THREE.MeshStandardMaterial({ color: "#ffffff", roughness: 0.42, metalness: 0.12 });
+const lattice = new THREE.InstancedMesh(cubeGeo, latticeMat, cells.length);
+const baseColors: THREE.Color[] = [];
+const gapDist: number[] = [];
+const m = new THREE.Matrix4();
+let seed = 7;
+const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+cells.forEach((c, i) => {
+  m.makeTranslation(c.x, c.y, c.z);
+  lattice.setMatrixAt(i, m);
+  baseColors.push(new THREE.Color().setHSL(0.62, 0.1, 0.15 + rand() * 0.07));
+  gapDist.push(c.distanceTo(GAP_CELL));
+  lattice.setColorAt(i, baseColors[i]);
+});
+group.add(lattice);
+
+// outline hint where the piece belongs
+const ghost = new THREE.LineSegments(
+  new THREE.EdgesGeometry(new THREE.BoxGeometry(0.94, 0.94, 0.94)),
+  new THREE.LineBasicMaterial({ color: ORANGE, transparent: true, opacity: 0.4 }),
+);
+ghost.position.copy(GAP_CELL);
+group.add(ghost);
+
+// ---------- the piece ----------
+const pieceMat = new THREE.MeshStandardMaterial({
+  color: ORANGE,
+  emissive: ORANGE,
+  emissiveIntensity: 0.55,
+  roughness: 0.35,
+  metalness: 0.1,
+});
+const piece = new THREE.Mesh(cubeGeo, pieceMat);
+const hit = new THREE.Mesh(new THREE.SphereGeometry(0.95, 12, 12), new THREE.MeshBasicMaterial({ visible: false }));
+piece.add(hit);
+scene.add(piece);
+
+// ---------- state ----------
+type Phase = "idle" | "dragging" | "snapping" | "solved";
+let phase: Phase = "idle";
+let time = 0;
+let solvedAt = 0;
+let pull = 0; // 0..1, how close the piece is to the gap
+let flash = 0;
+let shake = 0;
+let solvedYaw = 0;
+let swayYaw = 0;
+const restPos = new THREE.Vector3();
+const dragTarget = new THREE.Vector3();
+const grabOffset = new THREE.Vector3();
+const snapFromPos = new THREE.Vector3();
+const snapFromQuat = new THREE.Quaternion();
+let snapT = 0;
+const pointer = new THREE.Vector2();
+const parallax = new THREE.Vector2();
+
+const tmpV = new THREE.Vector3();
+const tmpQ = new THREE.Quaternion();
+const gapWorld = new THREE.Vector3();
+const gapQuat = new THREE.Quaternion();
+const spin = new THREE.Quaternion();
+const spinAxis = new THREE.Vector3(0.4, 1, 0.2).normalize();
+const c1 = new THREE.Color();
+const c2 = new THREE.Color();
+
+// ---------- layout ----------
+let camDist = 13;
+function resize() {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  renderer.setSize(w, h, false);
+  composer.setSize(w, h);
+  bloom.setSize(w, h);
+  camera.aspect = w / h;
+  // keep the whole lattice in view on narrow screens
+  camDist = 13 / Math.min(1, camera.aspect * 1.15);
+  camera.position.set(0, 0.4, camDist);
+  camera.lookAt(0, 0, 0);
+  camera.updateProjectionMatrix();
+  // park the piece off to the side, inside the view
+  const side = Math.min(4.6, 2.1 + camera.aspect * 2.4);
+  restPos.set(side, -2.4, 1.5);
+  if (phase === "idle" && !hasMoved) piece.position.copy(restPos);
+}
+let hasMoved = false;
+window.addEventListener("resize", resize);
+
+// ---------- copy ----------
+const copy = document.querySelector(".copy") as HTMLElement;
+const lead = document.getElementById("lead") as HTMLElement;
+const sub = document.getElementById("sub") as HTMLElement;
+const cta = document.getElementById("cta") as HTMLAnchorElement;
+
+lead.textContent = `There's a gap on ${CONFIG.teamName}.`;
+sub.textContent = "Drag the orange piece into it.";
+
+function showSolvedCopy() {
+  copy.classList.add("swap");
+  window.setTimeout(() => {
+    lead.textContent = `Fits. ${CONFIG.name} :D`;
+    sub.textContent = CONFIG.tagline;
+    copy.classList.remove("swap");
+    if (CONFIG.cta.href) {
+      cta.href = CONFIG.cta.href;
+      cta.textContent = `${CONFIG.cta.label} \u2192`;
+      cta.hidden = false;
+      requestAnimationFrame(() => cta.classList.add("show"));
+    }
+  }, 600);
+}
+
+// ---------- interaction ----------
+const raycaster = new THREE.Raycaster();
+const dragPlane = new THREE.Plane();
+
+function setPointer(e: PointerEvent) {
+  const r = canvas.getBoundingClientRect();
+  pointer.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  parallax.set(pointer.x, pointer.y);
+}
+
+canvas.addEventListener("pointerdown", (e) => {
+  if (phase !== "idle") return;
+  setPointer(e);
+  raycaster.setFromCamera(pointer, camera);
+  if (raycaster.intersectObject(hit, false).length === 0) return;
+  phase = "dragging";
+  hasMoved = true;
+  canvas.setPointerCapture(e.pointerId);
+  camera.getWorldDirection(tmpV);
+  dragPlane.setFromNormalAndCoplanarPoint(tmpV, piece.position);
+  const p = new THREE.Vector3();
+  raycaster.ray.intersectPlane(dragPlane, p);
+  grabOffset.copy(piece.position).sub(p);
+  dragTarget.copy(piece.position);
+  canvas.style.cursor = "grabbing";
+});
+
+canvas.addEventListener("pointermove", (e) => {
+  setPointer(e);
+  raycaster.setFromCamera(pointer, camera);
+  if (phase === "dragging") {
+    const p = new THREE.Vector3();
+    if (raycaster.ray.intersectPlane(dragPlane, p)) dragTarget.copy(p).add(grabOffset);
+  } else if (phase === "idle") {
+    canvas.style.cursor = raycaster.intersectObject(hit, false).length ? "grab" : "default";
+  }
+});
+
+function release() {
+  if (phase !== "dragging") return;
+  canvas.style.cursor = "default";
+  if (piece.position.distanceTo(gapWorld) < SNAP_DISTANCE) {
+    startSnap();
+  } else {
+    phase = "idle";
+    restPos.copy(piece.position);
+  }
+}
+canvas.addEventListener("pointerup", release);
+canvas.addEventListener("pointercancel", release);
+
+// keyboard: Space or Enter fits the piece
+window.addEventListener("keydown", (e) => {
+  if ((e.key === " " || e.key === "Enter") && (phase === "idle" || phase === "dragging")) {
+    e.preventDefault();
+    hasMoved = true;
+    startSnap();
+  }
+});
+
+function startSnap() {
+  phase = "snapping";
+  snapT = 0;
+  snapFromPos.copy(piece.position);
+  snapFromQuat.copy(piece.quaternion);
+}
+
+function finishSnap() {
+  group.attach(piece);
+  piece.position.copy(GAP_CELL);
+  piece.quaternion.identity();
+  piece.scale.setScalar(1);
+  ghost.visible = false;
+  phase = "solved";
+  solvedAt = time;
+  solvedYaw = group.rotation.y;
+  flash = 1;
+  shake = reduceMotion ? 0 : 1;
+  showSolvedCopy();
+}
+
+// ---------- loop ----------
+const ease = (t: number) => 1 - Math.pow(1 - t, 3);
+const smoothstep = (a: number, b: number, x: number) => {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+
+let last = performance.now();
+function frame(now: number) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  time += dt;
+
+  // group sway, then full turn once solved
+  if (phase === "solved") {
+    solvedYaw += dt * (reduceMotion ? 0 : 0.28);
+    group.rotation.y = solvedYaw;
+    group.rotation.x += (0.18 - group.rotation.x) * (1 - Math.exp(-dt * 2));
+  } else {
+    const amp = reduceMotion ? 0 : 0.38;
+    swayYaw = Math.sin(time * 0.4) * amp + parallax.x * 0.12;
+    group.rotation.y += (swayYaw - group.rotation.y) * (1 - Math.exp(-dt * 4));
+    const pitch = (reduceMotion ? 0 : Math.sin(time * 0.3) * 0.1) - 0.05 - parallax.y * 0.06;
+    group.rotation.x += (pitch - group.rotation.x) * (1 - Math.exp(-dt * 4));
+  }
+  group.updateMatrixWorld(true);
+  gapWorld.copy(GAP_CELL);
+  group.localToWorld(gapWorld);
+  group.getWorldQuaternion(gapQuat);
+
+  // piece behaviour
+  if (phase === "idle") {
+    const bob = reduceMotion ? 0 : Math.sin(time * 1.6) * 0.12;
+    tmpV.copy(restPos);
+    tmpV.y += bob;
+    piece.position.lerp(tmpV, 1 - Math.exp(-dt * 6));
+    spin.setFromAxisAngle(spinAxis, reduceMotion ? 0 : dt * 0.6);
+    piece.quaternion.premultiply(spin);
+  } else if (phase === "dragging") {
+    // magnet: near the gap, the target is pulled toward it
+    const d = dragTarget.distanceTo(gapWorld);
+    if (d < 2.2) dragTarget.lerp(gapWorld, (1 - d / 2.2) * 0.35);
+    piece.position.lerp(dragTarget, 1 - Math.exp(-dt * 18));
+    piece.quaternion.slerp(gapQuat, 1 - Math.exp(-dt * 6));
+  } else if (phase === "snapping") {
+    snapT = Math.min(1, snapT + dt / 0.28);
+    const k = ease(snapT);
+    piece.position.lerpVectors(snapFromPos, gapWorld, k);
+    tmpQ.copy(snapFromQuat).slerp(gapQuat, k);
+    piece.quaternion.copy(tmpQ);
+    if (snapT >= 1) finishSnap();
+  }
+
+  // how much the lattice leans toward the piece
+  const target = phase === "solved" ? 0 : Math.pow(Math.max(0, 1 - piece.position.distanceTo(gapWorld) / 7), 1.6);
+  pull += (target - pull) * (1 - Math.exp(-dt * 6));
+
+  // colours
+  const r = (time - solvedAt) * WAVE_SPEED;
+  const solved = phase === "solved";
+  for (let i = 0; i < cells.length; i++) {
+    const d = gapDist[i];
+    c1.copy(baseColors[i]);
+    const near = pull * Math.exp(-d * 0.5);
+    c1.lerp(ORANGE, near * 0.5);
+    if (solved) {
+      const lit = 1 - smoothstep(r - 0.9, r, d);
+      c1.lerp(WARM, lit * 0.8);
+      const glow = Math.exp(-((d - r) * (d - r)) / 0.45) * Math.max(0, 1 - r / 13);
+      c2.copy(ORANGE).multiplyScalar(glow * 2.4);
+      c1.add(c2);
+    }
+    lattice.setColorAt(i, c1);
+  }
+  if (lattice.instanceColor) lattice.instanceColor.needsUpdate = true;
+
+  // light + ghost + piece glow
+  flash = Math.max(0, flash - dt * 0.9);
+  gapLight.intensity = pull * 14 + flash * 60;
+  (ghost.material as THREE.LineBasicMaterial).opacity = 0.28 + 0.18 * Math.sin(time * 3) + pull * 0.4;
+  pieceMat.emissiveIntensity = solved ? 0.35 + flash * 1.2 : 0.55 + pull * 0.5;
+
+  // small camera kick on fit
+  shake = Math.max(0, shake - dt * 3.5);
+  camera.position.x = (Math.random() - 0.5) * 0.12 * shake;
+  camera.position.y = 0.4 + (Math.random() - 0.5) * 0.12 * shake;
+
+  composer.render();
+  requestAnimationFrame(frame);
+}
+
+resize();
+piece.position.copy(restPos);
+requestAnimationFrame(frame);

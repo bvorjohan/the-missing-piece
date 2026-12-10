@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0b0d" />
+    <title>The Missing Piece</title>
+    <meta name="description" content="A small Three.js toy. There is a gap on the team. Drag the piece in." />
+    <meta property="og:title" content="The Missing Piece" />
+    <meta property="og:description" content="There is a gap on the team. Drag the piece in." />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='6' y='6' width='20' height='20' rx='4' fill='%23f88b07'/%3E%3C/svg%3E" />
+  </head>
+  <body>
+    <canvas id="stage" aria-label="A 3D lattice of cubes with one gap. Drag the orange cube into the gap."></canvas>
+    <main class="copy" aria-live="polite">
+      <p class="lead" id="lead"></p>
+      <p class="sub" id="sub"></p>
+      <a class="cta" id="cta" hidden></a>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
